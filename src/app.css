@@ -79,6 +79,7 @@ body {
 /* ---------- top right: save state + boards trigger ---------- */
 
 .top-right {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -385,4 +386,238 @@ body {
 .bp-menu-scroll {
   max-height: 50vh;
   overflow: auto;
+}
+
+/* ---------- sidebar tabs: Boards | Activity ---------- */
+
+.sidebar-tab {
+  min-height: 0;
+}
+
+.excalidraw .sidebar-tabs-root [role="tablist"] {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.excalidraw .sidebar-tab-trigger {
+  width: auto;
+  height: 2rem;
+  padding: 0 0.75rem;
+  border-radius: var(--border-radius-md, 0.375rem);
+  font-family: var(--ui-font);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+/* ---------- activity: agent changes on this board ---------- */
+
+.ap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  font-family: var(--ui-font);
+  font-size: 0.875rem;
+  color: var(--color-on-surface);
+}
+
+.ap-hint {
+  margin: 0;
+  padding: 0 0.75rem 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--color-gray-50, #999);
+}
+
+.ap-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 0 0.5rem 1rem;
+  list-style: none;
+}
+
+.ap-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.625rem 0.625rem 0.5rem;
+  border-radius: var(--border-radius-md, 0.375rem);
+}
+
+.ap-item + .ap-item {
+  margin-top: 0.125rem;
+}
+
+.ap-item:hover {
+  background: var(--button-hover-bg);
+}
+
+.ap-head {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.ap-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  background: #ffd8a8;
+  color: #7c3a00;
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.ap-agent {
+  font-weight: 600;
+}
+
+.ap-time {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--color-gray-50, #999);
+  white-space: nowrap;
+}
+
+.ap-summary {
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ap-item.is-undone .ap-summary {
+  text-decoration: line-through;
+  text-decoration-color: var(--color-gray-50, #999);
+  color: var(--color-gray-50, #999);
+}
+
+.ap-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ap-tag {
+  font-size: 0.75rem;
+  color: var(--color-gray-50, #999);
+}
+
+.ap-btn,
+.agent-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 1.75rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--default-border-color);
+  border-radius: var(--border-radius-md, 0.375rem);
+  background: var(--island-bg-color);
+  color: var(--color-on-surface);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ap-btn {
+  margin-left: auto;
+}
+
+.ap-btn:hover:not(:disabled),
+.agent-pill-btn:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.ap-btn:disabled,
+.agent-pill-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---------- the Undo pill after an agent change ----------
+   It hangs below the top-right controls instead of joining their row, so it
+   never pushes them under a docked sidebar or off a narrow screen. */
+
+.agent-pill {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: var(--lg-button-size, 2.25rem);
+  padding: 0 0.25rem 0 0.25rem;
+  border-radius: var(--border-radius-lg, 0.5rem);
+  background: var(--color-surface-low);
+  box-shadow: 0 0 0 1px #ffc078, var(--shadow-island);
+  white-space: nowrap;
+  font-family: var(--ui-font);
+  font-size: 0.75rem;
+  color: var(--color-on-surface);
+  animation: pill-in 200ms ease-out both;
+}
+
+.agent-pill-text {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  max-width: 13rem;
+  height: 100%;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.agent-pill-text span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-pill-btn {
+  flex: none;
+  height: 1.75rem;
+  font-size: 0.75rem;
+}
+
+/* Phones: centred under the toolbar, where there is room. */
+@media (max-width: 730px) {
+  .agent-pill {
+    position: fixed;
+    top: 4.25rem;
+    right: auto;
+    left: 50%;
+    max-width: calc(100vw - 2rem);
+    transform: translateX(-50%);
+    animation: none;
+  }
+
+  .agent-pill-text {
+    max-width: 12rem;
+  }
+}
+
+@keyframes pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-pill {
+    animation: none;
+  }
 }

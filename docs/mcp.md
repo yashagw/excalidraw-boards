@@ -58,10 +58,26 @@ results work and that host name is accepted (see
 | `update_elements` | `board`, `updates` | Change elements by id: move (`x`, `y`, `dx`, `dy`), resize, `label`, `text`, colours and style. Labels and attached arrows follow |
 | `delete_elements` | `board`, `ids` | Remove elements; their labels go with them, attached arrows stay but come loose |
 | `search_library` | `queries` | Find library items by name to place as icons |
+| `undo_change` | `board`, `change?` | Undo a change an agent made: the latest, or the one with that id. What the user changed since stays |
 | `move_board` | `from`, `to` | Rename a board or move it to another folder |
 
 A board is named by its path: `"Work/Architecture"` is the board *Architecture*
 in the folder *Work*. Every result includes the board's URL.
+
+## Undoing a change
+
+Each call that draws or changes a board (`create_board` with elements,
+`add_elements`, `update_elements`, `delete_elements`) is one change. Its result
+ends with its id, `Change: <id>`, and the user sees it in the board's
+**Activity** tab with an Undo button ([how undo works](boards.md#undoing-an-agents-change)).
+
+`undo_change` undoes the most recent change not yet undone, or the one whose id
+it is given. Like the button, it takes back only what that change did and keeps
+whatever the user changed since; the result says what it removed, put back or
+kept. The user can redo it from the Activity tab.
+
+The change log names the agent from the client's `User-Agent` (Claude, Cursor,
+Codex, VS Code, Windsurf, Gemini), else "Agent".
 
 ## The element format
 

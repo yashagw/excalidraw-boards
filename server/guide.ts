@@ -11,6 +11,7 @@ Boards are real Excalidraw drawings saved on the server. Your elements are added
 2. Adding to an existing board: \`read_board\` first. Place new content beside the existing \`bounds\` (to the right or below), never on top of it.
 3. \`create_board\` (optionally with elements) or \`add_elements\` to draw. Send a whole diagram in one call when you can.
 4. \`update_elements\` to move, restyle or relabel; \`delete_elements\` to remove. Labels and bound arrows follow their shapes.
+   Made a mistake? \`undo_change\` undoes your last change (or the one whose id a tool returned) and keeps whatever the user changed since.
 5. Give the user the board URL from the tool result.
 
 ## Elements

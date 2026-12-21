@@ -56,6 +56,8 @@ More in [docs/boards.md](docs/boards.md).
 
 ![An agent draws a checkout flow on an open board, then adds a cache and recolours a box](docs/images/agent-live.gif)
 
+**Undo what the agent did, keep what you did.** Every change an agent makes shows up in the board's **Activity** tab, and as an Undo button right after it happens. Undo takes back only that change: what you changed since stays as it is.
+
 Add the MCP server to your client. For Claude Code:
 
 ```sh
@@ -72,6 +74,7 @@ For Cursor, VS Code and others, see [docs/mcp.md](docs/mcp.md#connect-a-client).
 | `create_board`, `add_elements` | Draw: shapes with labels, arrows that attach to shapes |
 | `update_elements`, `delete_elements` | Move, restyle, relabel or remove elements |
 | `search_library` | Find icons in your library (AWS, system design, …) to place by name |
+| `undo_change` | Undo one of its own changes, keeping what you changed since |
 | `move_board`, `drawing_guide` | Rename or move a board; the format guide agents read first |
 
 Agents send ordinary Excalidraw elements with two shortcuts: a `label` on any shape, and arrows that name the shapes they connect. The server routes and binds them, using Excalidraw's own converter:
@@ -88,7 +91,7 @@ More in [docs/mcp.md](docs/mcp.md).
 
 ## Docs
 
-- [Boards](docs/boards.md): folders, autosave, merging, history, trash and the library
+- [Boards](docs/boards.md): folders, autosave, merging, undoing agent changes, history, trash and the library
 - [MCP](docs/mcp.md): connecting clients, the tools, the element format, library icons
 - [Self-hosting](docs/self-hosting.md): Docker, reverse proxies, security, backups, configuration
 - [Development](docs/development.md): how the code is laid out, running it locally, tests

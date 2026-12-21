@@ -10,6 +10,7 @@ import { normalizeItems, searchLibrary } from "./library.ts";
 import { DRAWING_GUIDE, INSTRUCTIONS } from "./guide.ts";
 import { cleanId, nameOf } from "./paths.ts";
 import type { Element } from "./scene.ts";
+import type { ChangeInfo } from "./changes.ts";
 import type { Store, Tree } from "./store.ts";
 
 const BY = "mcp";
@@ -53,9 +54,14 @@ const named = (els: Element[], ids: string[]) => {
   return els.filter((e) => set.has(e.id) && !(e.type === "text" && e.containerId) && !part(e)).map((e) => e.id);
 };
 
-export function createMcpServer(store: Store, convert: Convert, boardUrl: (id: string) => string): McpServer {
+/** The line a drawing tool ends with, so the agent can undo exactly that change. */
+const changeLine = (change: ChangeInfo | null) => (change ? `\nChange: ${change.id} (undo_change undoes it)` : "");
+
+/** `agent` names whoever is calling ("Claude", "Cursor", …) in the board's change log. */
+export function createMcpServer(store: Store, convert: Convert, boardUrl: (id: string) => string, agent = "Agent"): McpServer {
   const server = new McpServer({ name: "excalidraw-boards", version: "0.1.0" }, { instructions: INSTRUCTIONS });
   const library = async () => normalizeItems(await store.readLibrary());
+  const as = (tool: string) => ({ name: agent, tool });
 
   server.registerTool(
     "drawing_guide",
@@ -136,14 +142,22 @@ export function createMcpServer(store: Store, convert: Convert, boardUrl: (id: s
         const id = cleanId(board, "board");
         await store.create(id, BY);
         let summary = "empty";
+        let change: ChangeInfo | null = null;
         if (elements?.length) {
-          const { result } = await store.update(id, BY, async (scene) => {
-            const r = await addElements(scene, elements, convert, library);
-            return { scene: r.scene, result: named(r.scene.elements, r.ids), focus: r.ids };
-          });
-          summary = `${result.length} elements: ${result.join(", ")}`;
+          const done = await store.update(
+            id,
+            BY,
+            async (scene) => {
+              const r = await addElements(scene, elements, convert, library);
+              const ids = named(r.scene.elements, r.ids);
+              return { scene: r.scene, result: ids, focus: r.ids, change: { verb: "Added", ids } };
+            },
+            as("create_board"),
+          );
+          summary = `${done.result.length} elements: ${done.result.join(", ")}`;
+          change = done.change;
         }
-        return text(`Created board "${id}" (${summary}).\nURL: ${boardUrl(id)}`);
+        return text(`Created board "${id}" (${summary}).\nURL: ${boardUrl(id)}${changeLine(change)}`);
       }),
   );
 
@@ -158,11 +172,17 @@ export function createMcpServer(store: Store, convert: Convert, boardUrl: (id: s
     ({ board, elements }) =>
       run(async () => {
         const id = cleanId(board, "board");
-        const { result } = await store.update(id, BY, async (scene) => {
-          const r = await addElements(scene, elements, convert, library);
-          return { scene: r.scene, result: named(r.scene.elements, r.ids), focus: r.ids };
-        });
-        return text(`Added ${result.length} elements to "${id}": ${result.join(", ")}.\nURL: ${boardUrl(id)}`);
+        const { result, change } = await store.update(
+          id,
+          BY,
+          async (scene) => {
+            const r = await addElements(scene, elements, convert, library);
+            const ids = named(r.scene.elements, r.ids);
+            return { scene: r.scene, result: ids, focus: r.ids, change: { verb: "Added", ids } };
+          },
+          as("add_elements"),
+        );
+        return text(`Added ${result.length} elements to "${id}": ${result.join(", ")}.\nURL: ${boardUrl(id)}${changeLine(change)}`);
       }),
   );
 
@@ -180,12 +200,17 @@ export function createMcpServer(store: Store, convert: Convert, boardUrl: (id: s
     ({ board, updates }) =>
       run(async () => {
         const id = cleanId(board, "board");
-        const { result } = await store.update(id, BY, async (scene) => {
-          const r = updateElements(scene, updates);
-          return { scene: r.scene, result: r, focus: r.ids };
-        });
+        const { result, change } = await store.update(
+          id,
+          BY,
+          async (scene) => {
+            const r = updateElements(scene, updates);
+            return { scene: r.scene, result: r, focus: r.ids, change: { verb: "Changed", ids: r.ids } };
+          },
+          as("update_elements"),
+        );
         const warn = result.warnings.length ? `\nWarnings: ${result.warnings.join("; ")}` : "";
-        return text(`Updated ${result.ids.length} elements on "${id}".${warn}\nURL: ${boardUrl(id)}`);
+        return text(`Updated ${result.ids.length} elements on "${id}".${warn}\nURL: ${boardUrl(id)}${changeLine(change)}`);
       }),
   );
 
@@ -200,11 +225,34 @@ export function createMcpServer(store: Store, convert: Convert, boardUrl: (id: s
     ({ board, ids }) =>
       run(async () => {
         const id = cleanId(board, "board");
-        const { result } = await store.update(id, BY, async (scene) => {
-          const r = deleteElements(scene, ids);
-          return { scene: r.scene, result: r.ids };
-        });
-        return text(`Deleted ${result.length} elements (labels included) from "${id}".\nURL: ${boardUrl(id)}`);
+        const { result, change } = await store.update(
+          id,
+          BY,
+          async (scene) => {
+            const r = deleteElements(scene, ids);
+            return { scene: r.scene, result: r.ids, change: { verb: "Deleted", ids } };
+          },
+          as("delete_elements"),
+        );
+        return text(`Deleted ${result.length} elements (labels included) from "${id}".\nURL: ${boardUrl(id)}${changeLine(change)}`);
+      }),
+  );
+
+  server.registerTool(
+    "undo_change",
+    {
+      title: "Undo a change",
+      description:
+        "Undo one change an agent made to a board: the most recent one not yet undone, or the one whose id a drawing tool returned (\"Change: …\"). Only what that change did is undone: anything the user (or a later change) changed since stays as it is. The user can redo it from the board's Activity panel.",
+      inputSchema: { board, change: z.string().optional().describe("Change id; leave out for the most recent change") },
+      annotations: { destructiveHint: true },
+    },
+    ({ board, change }) =>
+      run(async () => {
+        const id = cleanId(board, "board");
+        const r = await store.undo(id, change ?? null, BY);
+        const head = r.change.undone ? `Undid change ${r.change.id} (${r.change.summary}) on "${id}".` : `Change ${r.change.id} (${r.change.summary}) on "${id}":`;
+        return text(`${head} ${r.message}\nURL: ${boardUrl(id)}`);
       }),
   );
 

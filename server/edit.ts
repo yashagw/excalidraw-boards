@@ -25,7 +25,7 @@ const isLive = (e: Element) => !e.isDeleted;
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const round = (n: unknown) => (num(n) ? Math.round(n * 10) / 10 : n);
 
-function boxOf(el: Raw): Box {
+export function boxOf(el: Raw): Box {
   if (el.type === "text" && (!num(el.width) || !num(el.height))) {
     const size = textSize(String(el.text ?? ""), num(el.fontSize) ? el.fontSize : 20);
     return { x: num(el.x) ? el.x : 0, y: num(el.y) ? el.y : 0, ...size, type: "text" };
@@ -39,7 +39,7 @@ function boxOf(el: Raw): Box {
   };
 }
 
-const boundRefs = (el: Element) => (el.boundElements as BoundRef[] | null | undefined) ?? [];
+export const boundRefs = (el: Element) => (el.boundElements as BoundRef[] | null | undefined) ?? [];
 const points = (el: Raw) => (el.points as [number, number][] | undefined) ?? [];
 
 // ------------------------------------------------------------------ add
@@ -279,11 +279,11 @@ export const UPDATE_KEYS = [
   ...LINEAR_KEYS,
 ];
 
-function linearAbs(el: Raw): Point[] {
+export function linearAbs(el: Raw): Point[] {
   return points(el).map(([px, py]) => ({ x: (el.x as number) + px, y: (el.y as number) + py }));
 }
 
-function setLinearAbs(el: Raw, abs: Point[]) {
+export function setLinearAbs(el: Raw, abs: Point[]) {
   const [first] = abs;
   el.x = first.x;
   el.y = first.y;
@@ -308,7 +308,7 @@ function sizeText(text: Raw) {
   text.height = height;
 }
 
-function centerLabel(text: Raw, container: Raw) {
+export function centerLabel(text: Raw, container: Raw) {
   const c = LINEAR.has(String(container.type)) ? midpoint(container) : centerOf(boxOf(container));
   text.x = c.x - (text.width as number) / 2;
   text.y = c.y - (text.height as number) / 2;
