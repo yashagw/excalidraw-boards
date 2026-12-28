@@ -193,7 +193,7 @@ export function App() {
       if (!s || busy) return;
       setBusy(change.id);
       try {
-        await s.flush();
+        if (!(await s.settle())) throw new Error(`Your latest edits are not saved yet, so nothing was ${how === "undo" ? "undone" : "redone"}. Try again once they are.`);
         const r = await (how === "undo" ? api.undo : api.redo)(s.id, change.id);
         excalidrawRef.current?.setToast({ message: r.message, closable: true, duration: 6000 });
         await loadChanges(s.id);

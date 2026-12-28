@@ -4,10 +4,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { type Change, type ChangeInfo, type ElementChange, type Verb, changeInfo, diffElements, newChangeId, revert, revertMessage, summarize, touchedIds } from "./changes.ts";
+import { type Change, type ChangeInfo, type Verb, changeInfo, deletedFiles, diffElements, newChangeId, revert, revertMessage, summarize, touchedIds } from "./changes.ts";
 import { HttpError } from "./errors.ts";
 import { BOARD_EXT, parentOf } from "./paths.ts";
-import { type Element, type Scene, emptyScene, mergeElements, parseScene, prune, serializeScene } from "./scene.ts";
+import { type Element, type Scene, emptyScene, mergeElements, orderByIndex, parseScene, prune, serializeScene } from "./scene.ts";
 
 export type Kind = "board" | "folder";
 
@@ -109,7 +109,7 @@ export class Store {
       const old = (await fs.readdir(dir)).filter((f) => f.endsWith(BOARD_EXT)).sort();
       for (const f of old.slice(0, -HISTORY_KEEP)) await fs.rm(path.join(dir, f));
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") console.error(`history snapshot of "${id}" failed:`, err);
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") console.error("history snapshot of %j failed:", id, err);
     }
   }
 
@@ -220,14 +220,12 @@ export class Store {
           at: Date.now(),
           ids,
           elements,
+          files: deletedFiles(elements, current.scene.files),
         };
-        try {
-          await this.writeChanges(id, [...(await this.readChanges(id)), logged]);
-          this.emit({ type: "changes", id });
-        } catch (err) {
-          console.error(`could not log a change to "${id}":`, err); // the edit stands; it just cannot be undone
-          logged = null;
-        }
+        const log = [...(await this.readChanges(id)), logged];
+        // If this fails the edit stands; it just cannot be undone.
+        if (await this.tryLog(id, () => this.writeChanges(id, log))) this.emit({ type: "changes", id });
+        else logged = null;
       }
       return { etag, scene: next, result, change: logged && changeInfo(logged) };
     });
@@ -240,23 +238,37 @@ export class Store {
   }
 
   /**
-   * Undo one agent change (by default the newest not yet undone). Only what that
-   * change did goes back; whatever changed since stays (changes.ts revert).
+   * Undo one agent change: by default the newest not yet undone, of `agent` if
+   * given. Only what that change did goes back; whatever changed since stays
+   * (changes.ts revert).
    */
-  undo(id: string, changeId: string | null, by: string): Promise<RevertOutcome> {
+  undo(id: string, changeId: string | null, by: string, agent?: string): Promise<RevertOutcome> {
     return this.serial(async () => {
       const log = await this.readChanges(id);
-      const change = changeId ? log.find((c) => c.id === changeId) : log.findLast((c) => !c.undone);
-      if (!change) throw new HttpError(404, changeId ? `no change "${changeId}" on "${id}"` : `nothing to undo on "${id}"`);
-      if (change.undone) throw new HttpError(409, "that change is already undone");
-      const { outcome, diff } = await this.applyRevert(id, change.elements, by);
-      // Nothing to put back (everything changed since, or is gone): the change stays as it is, not "undone".
-      if (diff.length) {
-        change.undone = { at: Date.now(), elements: diff };
-        await this.writeChanges(id, log);
-        this.emit({ type: "changes", id });
+      const candidates = changeId
+        ? log.filter((c) => c.id === changeId)
+        : log.filter((c) => !c.undone && (agent === undefined || c.agent === agent)).reverse();
+      if (!candidates.length) {
+        if (changeId) throw new HttpError(404, `no change "${changeId}" on "${id}"`);
+        throw new HttpError(404, agent === undefined ? `nothing to undo on "${id}"` : `no change by ${agent} to undo on "${id}"; to undo another agent's, give its change id`);
       }
-      return { change: changeInfo(change), ...outcome };
+      if (candidates[0].undone) throw new HttpError(409, "that change is already undone");
+      let first: RevertOutcome | undefined;
+      for (const change of candidates) {
+        const { outcome, diff, files } = await this.applyRevert(id, change, "undo", by);
+        if (diff.length) {
+          change.undone = { at: Date.now(), elements: diff, files };
+          await this.tryLog(id, () => this.writeChanges(id, log));
+          this.emit({ type: "changes", id });
+          return { change: changeInfo(change), ...outcome };
+        }
+        // Nothing to put back: the change stays as it is, not "undone". If that is because
+        // it is all gone already, the one before is the latest; if because it was changed
+        // since, stop here rather than undo something older than was asked for.
+        first ??= { change: changeInfo(change), ...outcome };
+        if (outcome.kept) return { change: changeInfo(change), ...outcome };
+      }
+      return first!;
     });
   }
 
@@ -267,19 +279,24 @@ export class Store {
       const change = log.find((c) => c.id === changeId);
       if (!change) throw new HttpError(404, `no change "${changeId}" on "${id}"`);
       if (!change.undone) throw new HttpError(409, "that change is not undone");
-      const { outcome } = await this.applyRevert(id, change.undone.elements, by);
-      delete change.undone;
-      await this.writeChanges(id, log);
-      this.emit({ type: "changes", id });
+      const { outcome, diff } = await this.applyRevert(id, change.undone, "redo", by);
+      // Nothing to put back: it is still undone, and can be redone later.
+      if (diff.length) {
+        delete change.undone;
+        await this.tryLog(id, () => this.writeChanges(id, log));
+        this.emit({ type: "changes", id });
+      }
       return { change: changeInfo(change), ...outcome };
     });
   }
 
-  private async applyRevert(id: string, elements: ElementChange[], by: string) {
+  private async applyRevert(id: string, change: Pick<Change, "elements" | "files">, how: "undo" | "redo", by: string) {
     if (!(await this.exists(id))) throw new HttpError(404, `no board "${id}"`);
     const current = await this.read(id);
-    const r = revert(current.scene, elements);
-    const next = prune({ ...r.scene, source: this.source });
+    const r = revert(current.scene, change.elements);
+    // Pictures of images that come back; prune drops those no element uses.
+    const files = { ...change.files, ...current.scene.files };
+    const next = prune({ ...r.scene, elements: orderByIndex(r.scene.elements), files, source: this.source });
     const diff = diffElements(current.scene.elements, next.elements);
     if (diff.length) {
       const etag = await this.write(id, next);
@@ -290,9 +307,20 @@ export class Store {
       restored: r.restored.length,
       reverted: r.reverted.length,
       kept: r.kept.length,
-      message: revertMessage(r, current.scene),
+      message: revertMessage(r, current.scene, how),
     };
-    return { outcome, diff };
+    return { outcome, diff, files: deletedFiles(diff, files) };
+  }
+
+  /** Write to a change log. By then the board itself has changed, so a failure is reported, not thrown. */
+  private async tryLog(id: string, op: () => Promise<void>): Promise<boolean> {
+    try {
+      await op();
+      return true;
+    } catch (err) {
+      console.error("could not write the change log of %j:", id, err);
+      return false;
+    }
   }
 
   private changesFile(id: string) {
@@ -304,7 +332,7 @@ export class Store {
       const data = JSON.parse(await fs.readFile(this.changesFile(id), "utf8"));
       return data?.board === id && Array.isArray(data.changes) ? data.changes : [];
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") console.error(`change log of "${id}" is unreadable:`, err);
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") console.error("change log of %j is unreadable:", id, err);
       return [];
     }
   }
@@ -319,6 +347,17 @@ export class Store {
     const tmp = `${file}.${randomUUID()}.tmp`;
     await fs.writeFile(tmp, JSON.stringify({ board: id, changes: changes.slice(-CHANGES_KEEP) }));
     await fs.rename(tmp, file);
+  }
+
+  private async moveChanges(kind: Kind, from: string, to: string) {
+    // Logs left under the new name by boards that are no longer there.
+    for (const board of await this.loggedBoards(kind, to)) await this.writeChanges(board, []);
+    for (const board of await this.loggedBoards(kind, from)) {
+      const changes = await this.readChanges(board);
+      if (changes.length === 0) continue;
+      await this.writeChanges(to + board.slice(from.length), changes); // the new one first: a failure loses nothing
+      await this.writeChanges(board, []);
+    }
   }
 
   /** Boards with a change log: `id` itself, or every board inside folder `id`. */
@@ -372,12 +411,7 @@ export class Store {
       await fs.mkdir(path.dirname(dst), { recursive: true });
       await fs.rename(src, dst);
       // The change log follows the board, so a moved board can still be undone.
-      for (const board of await this.loggedBoards(kind, from)) {
-        const changes = await this.readChanges(board);
-        if (changes.length === 0) continue;
-        await this.writeChanges(board, []);
-        await this.writeChanges(to + board.slice(from.length), changes);
-      }
+      await this.tryLog(to, () => this.moveChanges(kind, from, to));
       this.emit({ type: "moved", kind, from, to });
       this.emit({ type: "tree" });
     });
@@ -393,7 +427,9 @@ export class Store {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       const name = `${stamp} ${id.replaceAll("/", " ∕ ")}${kind === "board" ? BOARD_EXT : ""}`;
       await fs.rename(src, path.join(this.trashDir, name));
-      for (const board of await this.loggedBoards(kind, id)) await this.writeChanges(board, []);
+      await this.tryLog(id, async () => {
+        for (const board of await this.loggedBoards(kind, id)) await this.writeChanges(board, []);
+      });
       this.emit({ type: "deleted", kind, id });
       this.emit({ type: "tree" });
     });

@@ -243,14 +243,14 @@ export function createMcpServer(store: Store, convert: Convert, boardUrl: (id: s
     {
       title: "Undo a change",
       description:
-        "Undo one change an agent made to a board: the most recent one not yet undone, or the one whose id a drawing tool returned (\"Change: …\"). Only what that change did is undone: anything the user (or a later change) changed since stays as it is. The user can redo it from the board's Activity panel.",
-      inputSchema: { board, change: z.string().optional().describe("Change id; leave out for the most recent change") },
+        "Undo one change to a board: the one whose id a drawing tool returned (\"Change: …\"), or without an id your own most recent one not yet undone. Only what that change did is undone: anything the user (or a later change) changed since stays as it is. The user can redo it from the board's Activity panel.",
+      inputSchema: { board, change: z.string().optional().describe("Change id, from the result of the call to undo; leave out for your most recent change") },
       annotations: { destructiveHint: true },
     },
     ({ board, change }) =>
       run(async () => {
         const id = cleanId(board, "board");
-        const r = await store.undo(id, change ?? null, BY);
+        const r = await store.undo(id, change ?? null, BY, agent);
         const head = r.change.undone ? `Undid change ${r.change.id} (${r.change.summary}) on "${id}".` : `Change ${r.change.id} (${r.change.summary}) on "${id}":`;
         return text(`${head} ${r.message}\nURL: ${boardUrl(id)}`);
       }),

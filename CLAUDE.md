@@ -51,7 +51,10 @@ bump. Do not vendor or patch the package.
   element goes unless it (or its label or icon parts) changed since; a changed
   field goes back only if it still has the agent's value. Every element it touches
   gets `bump()`, so the result merges like any edit, and it removes elements only
-  as tombstones. An undo that changes nothing does not mark the change undone.
+  as tombstones. An undo that changes nothing does not mark the change undone, and
+  a redo that changes nothing leaves it undone. What the editor works out itself
+  (a label's size and wrapping, a bound arrow's path) is not a user change. The log
+  is written after the board, so a failure there is logged, never thrown (`tryLog`).
 - **z-order is the fractional `index`.** Server-added elements get keys above the
   board's highest (`fractional-indexing`, the same library Excalidraw uses).
 - **Host allowlist** (`ALLOWED_HOSTS` in index.ts): requests whose Host is not
@@ -61,8 +64,9 @@ bump. Do not vendor or patch the package.
   `focus` ids for agent edits and undos), `tree`, `moved`, `deleted`, `changes`
   (a board's change log changed), over SSE at `/api/events`. A tab ignores its
   own `board` events; an undo's `by` is not the tab's id, so the tab that asked
-  applies it too. Before an undo the tab flushes its pending edits, because undo
-  keeps what changed since and so must see them.
+  applies it too. Before an undo the tab saves its pending edits
+  (`settle()`, and stops if it cannot), because undo keeps what changed since and
+  so must see them.
 - Server-side text sizes are estimates (`geometry.ts`), tuned wide. Rendering is
   still correct: Excalidraw positions text from x/y and alignment.
 - **Library icons for agents**: `{ "type": "library", "name": "AWS: Lambda" }` in

@@ -7,10 +7,10 @@
 // element it touches gets a version bump, so the result merges into open tabs
 // like any other edit, and no element ever leaves a board except as a tombstone.
 import { randomBytes } from "node:crypto";
-import { boundRefs, boxOf, centerLabel, linearAbs, setLinearAbs } from "./edit.ts";
-import { boundaryPoint, centerOf } from "./geometry.ts";
+import { boundRefs, boxOf, linearAbs, placeLabel, setLinearAbs } from "./edit.ts";
+import { ARROW_GAP, type Point, anchorPoint, boundaryPoint, centerOf, distanceToOutline, rotate } from "./geometry.ts";
 import { placementGroup } from "./library.ts";
-import { type Element, type Scene, bump } from "./scene.ts";
+import { type BinaryFile, type Element, type Scene, bump } from "./scene.ts";
 
 export type ElementChange = { id: string; before: Element | null; after: Element };
 
@@ -25,12 +25,14 @@ export type Change = {
   /** The elements it named: shown and outlined in the Activity panel. */
   ids: string[];
   elements: ElementChange[];
+  /** The pictures of images it deleted: a board drops those a week after the image. */
+  files?: Scene["files"];
   /** Set once undone: when, and what the undo changed, which a redo puts back. */
-  undone?: { at: number; elements: ElementChange[] };
+  undone?: { at: number; elements: ElementChange[]; files?: Scene["files"] };
 };
 
 /** A change without its element copies, for the browser and for agents. */
-export type ChangeInfo = Omit<Change, "elements" | "undone"> & { undone: number | null };
+export type ChangeInfo = Omit<Change, "elements" | "files" | "undone"> & { undone: number | null };
 
 export type Verb = "Added" | "Changed" | "Deleted";
 
@@ -53,9 +55,9 @@ const LINKS = new Set(["startBinding", "endBinding", "frameId"]);
 
 export const newChangeId = () => randomBytes(9).toString("base64url");
 
-export const changeInfo = ({ elements: _e, undone, ...rest }: Change): ChangeInfo => ({ ...rest, undone: undone?.at ?? null });
+export const changeInfo = ({ elements: _e, files: _f, undone, ...rest }: Change): ChangeInfo => ({ ...rest, undone: undone?.at ?? null });
 
-/** What an edit did: every element whose version moved, and every new one. */
+/** What an edit did: every element with a changed field, and every new one. A version bump alone is no change. */
 export function diffElements(before: readonly Element[], after: readonly Element[]): ElementChange[] {
   const prev = new Map(before.map((e) => [e.id, e]));
   const out: ElementChange[] = [];
@@ -63,11 +65,24 @@ export function diffElements(before: readonly Element[], after: readonly Element
     const p = prev.get(el.id);
     if (!p) {
       if (!el.isDeleted) out.push({ id: el.id, before: null, after: el });
-    } else if (p.version !== el.version || p.versionNonce !== el.versionNonce) {
+    } else if ((p.version !== el.version || p.versionNonce !== el.versionNonce) && changedFields(p, el).length) {
       out.push({ id: el.id, before: p, after: el });
     }
   }
   return out;
+}
+
+const changedFields = (a: Element, b: Element) =>
+  [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !BOOKKEEPING.has(k) && !same(a[k], b[k]));
+
+/** The pictures of the images these changes deleted. */
+export function deletedFiles(changes: readonly ElementChange[], files: Scene["files"]): Scene["files"] | undefined {
+  const out: Record<string, BinaryFile> = {};
+  for (const { before, after } of changes) {
+    const id = before && !before.isDeleted && after.isDeleted ? before.fileId : null;
+    if (typeof id === "string" && files[id]) out[id] = files[id];
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** Deep equality for element fields. A missing field and null are the same, and key order does not matter. */
@@ -108,37 +123,41 @@ type Ref = { id: string; type: string };
 /**
  * boundElements after undoing before → after: the refs it removed come back. The
  * refs it added stay for now; revert() drops those whose element it removes, so
- * an arrow the change added and the user kept stays bound.
+ * an arrow the change added and the user kept stays bound. `stale`: labels that
+ * do not come back, because the shape has another one now.
  */
-function mergeRefs(cur: Element, before: Element, after: Element): Ref[] | null {
+function mergeRefs(cur: Element, before: Element, after: Element, stale: ReadonlySet<string>): Ref[] | null {
   const has = new Set(boundRefs(after).map((r) => r.id));
   const out = [...boundRefs(cur)] as Ref[];
-  for (const r of boundRefs(before) as Ref[]) if (!has.has(r.id) && !out.some((o) => o.id === r.id)) out.push(r);
+  for (const r of boundRefs(before) as Ref[]) if (!has.has(r.id) && !stale.has(r.id) && !out.some((o) => o.id === r.id)) out.push(r);
   return out.length ? out : null;
 }
 
 /**
  * The fields of `cur` to set to undo before → after. A field (or unit of fields)
- * is put back only while it still has the value the change gave it.
+ * is put back only while it still has the value the change gave it. A link to an
+ * element in `keep` (made by the change, but staying) stays too.
  */
-function fieldPatch(cur: Element, before: Element, after: Element) {
-  const changed = new Set(
-    [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => !BOOKKEEPING.has(k) && !same(before[k], after[k])),
-  );
-  // A label's position follows its shape; revert() re-centres it afterwards.
+function fieldPatch(cur: Element, before: Element, after: Element, keep: ReadonlySet<string>, stale: ReadonlySet<string>) {
+  const changed = new Set(changedFields(before, after));
+  // A label's position follows its shape; revert() places it afterwards.
   if (isLabel(cur)) for (const k of ["x", "y"]) changed.delete(k);
+  for (const k of LINKS) {
+    const target = k === "frameId" ? cur.frameId : boundTo(cur[k]);
+    if (typeof target === "string" && keep.has(target)) changed.delete(k);
+  }
   const patch: Partial<Element> = {};
   const reverted = new Set<string>();
   let conflict = false;
   if (changed.delete("boundElements")) {
-    const refs = mergeRefs(cur, before, after);
+    const refs = mergeRefs(cur, before, after, stale);
     if (!same(refs, cur.boundElements)) patch.boundElements = refs;
   }
   const units = [...unitsOf(cur.type), ...[...changed].map((k) => ({ name: k, keys: [k] }))];
   for (const unit of units) {
     if (!unit.keys.some((k) => changed.has(k))) continue;
     for (const k of unit.keys) changed.delete(k);
-    if (unit.keys.every((k) => same(cur[k], after[k]))) {
+    if (unit.keys.every((k) => measured(cur, k) || same(cur[k], after[k]))) {
       for (const k of unit.keys) patch[k] = before[k];
       reverted.add(unit.name);
     } else {
@@ -149,12 +168,16 @@ function fieldPatch(cur: Element, before: Element, after: Element) {
 }
 
 const boundTo = (b: unknown) => (b as { elementId?: string } | null | undefined)?.elementId ?? null;
-const PATH = new Set(["x", "y", "points", "width", "height"]);
+const PATH = new Set(["x", "y", "points", "width", "height", "fixedSegments"]);
+// The editor re-measures and re-wraps a label whenever its shape or arrow changes.
+// What the user typed is in originalText.
+const MEASURED = new Set(["text", "width", "height"]);
+const measured = (e: Element, key: string) => isLabel(e) && typeof e.originalText === "string" && MEASURED.has(key);
 
 /**
  * Did anyone change this element (made by the change) after it was made? What
- * the editor works out by itself does not count: a label's position, a bound
- * arrow's path (it follows the shapes it joins), arrows bound to the element.
+ * the editor works out by itself does not count: a label's position, size and
+ * line breaks, a bound arrow's path (it follows the shapes it joins), arrows bound to the element.
  * A label added to it, a restyle, or binding an arrow elsewhere does.
  */
 function changedSince(cur: Element, after: Element): boolean {
@@ -162,7 +185,7 @@ function changedSince(cur: Element, after: Element): boolean {
   const boundArrow = LINEAR.has(cur.type) && Boolean(boundTo(cur.startBinding) || boundTo(cur.endBinding));
   for (const k of new Set([...Object.keys(cur), ...Object.keys(after)])) {
     if (BOOKKEEPING.has(k) || k === "boundElements") continue;
-    if (isLabel(cur) && (k === "x" || k === "y")) continue;
+    if (isLabel(cur) && (k === "x" || k === "y" || measured(cur, k))) continue;
     if (boundArrow && PATH.has(k)) continue;
     if (k === "startBinding" || k === "endBinding") {
       if (boundTo(cur[k]) !== boundTo(after[k])) return true;
@@ -198,31 +221,89 @@ function piecesOf(els: readonly Element[]): Map<string, string> {
   return new Map(els.map((e) => [e.id, find(e.id)]));
 }
 
-/** Point a bound arrow's ends at the shapes it is bound to, from where those are now. */
-function reroute(arrow: Element, get: (id: string) => Element | undefined): Partial<Element> | null {
+type Binding = { elementId?: string; gap?: number; fixedPoint?: unknown } | null | undefined;
+const angleOf = (e: Element) => (typeof e.angle === "number" ? e.angle : 0);
+const REACH = 6; // how much further than its gap an arrow may end from a shape and still count as attached
+
+/** The spot on `shape` its binding pins an arrow to (elbow arrows have one), if any. */
+function pinnedPoint(shape: Element, binding: Binding): Point | null {
+  const p = binding?.fixedPoint;
+  if (!Array.isArray(p) || p.length !== 2 || !p.every((n) => typeof n === "number")) return null;
+  const box = boxOf(shape);
+  return rotate(anchorPoint(box, p as [number, number]), centerOf(box), angleOf(shape));
+}
+
+/** Does an arrow bound to `shape` that ends at `p` still reach it? */
+function reaches(shape: Element, binding: Binding, p: Point): boolean {
+  const pin = pinnedPoint(shape, binding);
+  if (pin) return Math.hypot(p.x - pin.x, p.y - pin.y) <= 1;
+  const box = boxOf(shape);
+  return distanceToOutline(box, rotate(p, centerOf(box), -angleOf(shape))) <= Math.max(binding?.gap ?? 0, ARROW_GAP) + REACH;
+}
+
+/** Where an arrow coming from `toward` meets `shape`. */
+function meetingPoint(shape: Element, binding: Binding, toward: Point): Point {
+  const pin = pinnedPoint(shape, binding);
+  if (pin) return pin;
+  const box = boxOf(shape);
+  const c = centerOf(box);
+  return rotate(boundaryPoint(box, rotate(toward, c, -angleOf(shape))), c, angleOf(shape));
+}
+
+/** An elbow arrow's path with its ends moved, its segments still horizontal or vertical. */
+function squarePath(abs: Point[], start: Point, end: Point): Point[] {
+  const flat = (a: Point, b: Point) => Math.abs(a.y - b.y) <= Math.abs(a.x - b.x);
+  const last = abs.length - 1;
+  if (last === 1) {
+    if (Math.abs(start.x - end.x) < 1 || Math.abs(start.y - end.y) < 1) return [start, end];
+    const mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    return flat(abs[0], abs[1])
+      ? [start, { x: mid.x, y: start.y }, { x: mid.x, y: end.y }, end]
+      : [start, { x: start.x, y: mid.y }, { x: end.x, y: mid.y }, end];
+  }
+  const next = [start, ...abs.slice(1, -1), end];
+  for (const [i, j] of [[0, 1], [last, last - 1]]) {
+    next[j] = flat(abs[i], abs[j]) ? { ...next[j], y: next[i].y } : { ...next[j], x: next[i].x };
+  }
+  return next;
+}
+
+/**
+ * Bring a bound arrow's ends back to the shapes it is bound to, from where those
+ * are now. An end that still reaches its shape stays where it is, unless `both`.
+ */
+function reroute(arrow: Element, get: (id: string) => Element | undefined, both: boolean): Partial<Element> | null {
   const abs = linearAbs(arrow);
   if (abs.length < 2) return null;
-  const shape = (b: unknown) => {
-    const id = (b as { elementId?: string } | null | undefined)?.elementId;
-    const el = id ? get(id) : undefined;
-    return el && !el.isDeleted ? boxOf(el) : null;
-  };
-  const sb = shape(arrow.startBinding);
-  const eb = shape(arrow.endBinding);
-  if (!sb && !eb) return null;
   const last = abs.length - 1;
-  const next = [...abs];
-  if (sb) next[0] = boundaryPoint(sb, abs.length === 2 && eb ? centerOf(eb) : abs[1]);
-  if (eb) next[last] = boundaryPoint(eb, abs.length === 2 && sb ? centerOf(sb) : abs[last - 1]);
+  const shape = (b: Binding) => {
+    const el = b?.elementId ? get(b.elementId) : undefined;
+    return el && !el.isDeleted ? el : null;
+  };
+  const [sb, eb] = [arrow.startBinding as Binding, arrow.endBinding as Binding];
+  const [from, to] = [shape(sb), shape(eb)];
+  const moveStart = from !== null && (both || !reaches(from, sb, abs[0]));
+  const moveEnd = to !== null && (both || !reaches(to, eb, abs[last]));
+  if (!moveStart && !moveEnd) return null;
+  // When both ends of a straight arrow move, each aims at the other's shape.
+  const aim = last === 1 && moveStart && moveEnd;
+  const start = moveStart ? meetingPoint(from, sb, aim ? centerOf(boxOf(to!)) : abs[1]) : abs[0];
+  const end = moveEnd ? meetingPoint(to, eb, aim ? centerOf(boxOf(from!)) : abs[last - 1]) : abs[last];
   const draft: Record<string, unknown> = { ...arrow };
-  setLinearAbs(draft, next);
-  return { x: draft.x, y: draft.y, points: draft.points, width: draft.width, height: draft.height };
+  setLinearAbs(draft, arrow.elbowed ? squarePath(abs, start, end) : [start, ...abs.slice(1, -1), end]);
+  const fix: Partial<Element> = { x: draft.x, y: draft.y, points: draft.points, width: draft.width, height: draft.height };
+  if (Array.isArray(arrow.fixedSegments)) {
+    const pts = draft.points as [number, number][];
+    fix.fixedSegments = (arrow.fixedSegments as { index: number }[]).map((s) => ({ ...s, start: pts[s.index - 1], end: pts[s.index] }));
+  }
+  return fix;
 }
 
 /**
  * Undo `changes` on `scene`. Elements the change made are removed, unless they
  * (or the shape or icon they are part of) changed since; elements it changed or
- * deleted get their old fields back, except fields that changed since.
+ * deleted get their old fields back, except fields that changed since. For a redo,
+ * `changes` is what the undo did: what it brought back counts as made by it.
  */
 export function revert(scene: Scene, changes: readonly ElementChange[]): RevertResult {
   const cur = new Map(scene.elements.map((e) => [e.id, e]));
@@ -244,27 +325,43 @@ export function revert(scene: Scene, changes: readonly ElementChange[]): RevertR
     next.set(id, next.has(id) ? { ...e, ...changes } : bump(e, changes));
   };
 
-  // What the change made: removed whole, unless any part of a piece changed since.
-  const made = changes.filter((c) => c.before === null);
+  // What the change made (or, for a redo, brought back): removed whole, unless any part of a piece changed since.
+  const isMade = ({ before, after }: ElementChange) => (before === null || before.isDeleted) && !after.isDeleted;
+  const made = changes.filter(isMade);
   const pieceOf = piecesOf(made.map((c) => c.after));
   const touchedPieces = new Set<string>();
   for (const c of made) {
     const e = cur.get(c.id);
     if (e && !e.isDeleted && changedSince(e, c.after)) touchedPieces.add(pieceOf.get(c.id)!);
   }
+  const stays = new Set<string>(); // made by the change, and staying
   for (const c of made) {
     const e = cur.get(c.id);
     if (!e || e.isDeleted) continue;
-    if (touchedPieces.has(pieceOf.get(c.id)!)) kept.add(c.id);
-    else {
+    if (touchedPieces.has(pieceOf.get(c.id)!)) {
+      kept.add(c.id);
+      stays.add(c.id);
+    } else {
       next.set(c.id, bump(e, { isDeleted: true }));
       removed.add(c.id);
     }
   }
 
-  // What it changed or deleted: put back field by field.
+  // A label it deleted stays deleted if its shape has another one now.
+  const labelled = new Map(scene.elements.filter((e) => isLabel(e) && live(e.id)).map((e) => [e.containerId as string, e.id]));
+  const stale = new Set<string>();
   for (const { id, before, after } of changes) {
-    if (!before) continue;
+    if (!before || before.isDeleted || !after.isDeleted || !isLabel(before)) continue;
+    const now = labelled.get(before.containerId as string);
+    if (now === undefined || now === id) continue;
+    stale.add(id);
+    kept.add(before.containerId as string);
+  }
+
+  // What it changed or deleted: put back field by field.
+  for (const change of changes) {
+    const { id, before, after } = change;
+    if (!before || isMade(change) || stale.has(id)) continue;
     const e = cur.get(id);
     if (!e) {
       // Deleted by the change and since pruned from the board (tombstones go after a week).
@@ -278,7 +375,7 @@ export function revert(scene: Scene, changes: readonly ElementChange[]): RevertR
       kept.add(id); // deleted since: stays deleted
       continue;
     }
-    const { patch, reverted: units, conflict } = fieldPatch(e, before, after);
+    const { patch, reverted: units, conflict } = fieldPatch(e, before, after, stays, stale);
     if (conflict) kept.add(id);
     if (Object.keys(patch).length === 0) continue;
     next.set(id, bump(e, patch));
@@ -311,20 +408,23 @@ export function revert(scene: Scene, changes: readonly ElementChange[]): RevertR
     if (Object.keys(fix).length) amend(e.id, fix);
   }
 
-  // Arrows bound to a shape that moved back follow it, unless their own path went back too.
+  // Arrows follow a shape that went back, unless their own path went back too. One
+  // the change itself had re-routed is routed afresh; any other (the user's, or one
+  // just brought back) moves only the ends that no longer reach their shape.
+  const routed = new Set(changes.filter((c) => c.before && LINEAR.has(c.after.type) && !same(c.before.points, c.after.points)).map((c) => c.id));
   const rerouted = new Set<string>();
   for (const e of all()) {
     if (e.isDeleted || !LINEAR.has(e.type) || paths.has(e.id)) continue;
-    const ends = [e.startBinding, e.endBinding].map((b) => (b as { elementId?: string } | null | undefined)?.elementId);
-    if (!ends.some((id) => id && geometry.has(id))) continue;
-    const fix = reroute(e, get);
+    const follows = [e.startBinding, e.endBinding].some((b) => geometry.has(boundTo(b) ?? ""));
+    if (!follows && !restored.has(e.id)) continue;
+    const fix = reroute(e, get, follows && routed.has(e.id) && !e.elbowed);
     if (fix) {
       amend(e.id, fix);
       rerouted.add(e.id);
     }
   }
 
-  // Labels sit centred on their shape or arrow.
+  // Labels sit where their shape or arrow is now.
   const moved = touched();
   for (const e of all()) {
     if (e.isDeleted || e.type !== "text" || typeof e.containerId !== "string") continue;
@@ -332,7 +432,7 @@ export function revert(scene: Scene, changes: readonly ElementChange[]): RevertR
     if (!container || container.isDeleted) continue;
     if (!moved.has(e.id) && !geometry.has(container.id) && !paths.has(container.id) && !rerouted.has(container.id)) continue;
     const draft: Record<string, unknown> = { ...e };
-    centerLabel(draft, container);
+    placeLabel(draft, container);
     if (!same(draft.x, e.x) || !same(draft.y, e.y)) amend(e.id, { x: draft.x as number, y: draft.y as number });
   }
 
@@ -444,7 +544,7 @@ export function summarize(verb: Verb, ids: string[], changes: readonly ElementCh
 }
 
 /** What an undo (or redo) did, for the person or agent who asked: "Removed “Redis” and 1 arrow. Kept “Postgres”: it changed since." */
-export function revertMessage(r: RevertResult, before: Scene): string {
+export function revertMessage(r: RevertResult, before: Scene, how: "undo" | "redo" = "undo"): string {
   // Names as things looked before the revert, so removed shapes still have their labels.
   const lookup = new Map(before.elements.map((e) => [e.id, e]));
   for (const e of r.scene.elements) if (!e.isDeleted) lookup.set(e.id, e);
@@ -455,7 +555,7 @@ export function revertMessage(r: RevertResult, before: Scene): string {
   if (r.reverted.length) parts.push(`Put back ${say(r.reverted)} as ${r.reverted.length === 1 ? "it was" : "they were"}.`);
   if (r.kept.length) {
     const what = say(r.kept);
-    parts.push(`${parts.length ? "Kept" : "Nothing to undo: kept"} ${what} as ${r.kept.length === 1 ? "it is: it" : "they are: they"} changed since.`);
+    parts.push(`${parts.length ? "Kept" : `Nothing to ${how}: kept`} ${what} as ${r.kept.length === 1 ? "it is: it" : "they are: they"} changed since.`);
   }
-  return parts.join(" ") || "Nothing to undo: it is already gone.";
+  return parts.join(" ") || (how === "undo" ? "Nothing to undo: it is already gone." : "Nothing to redo: the board already has it.");
 }

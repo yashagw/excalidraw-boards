@@ -308,10 +308,25 @@ function sizeText(text: Raw) {
   text.height = height;
 }
 
-export function centerLabel(text: Raw, container: Raw) {
-  const c = LINEAR.has(String(container.type)) ? midpoint(container) : centerOf(boxOf(container));
-  text.x = c.x - (text.width as number) / 2;
-  text.y = c.y - (text.height as number) / 2;
+const LABEL_PADDING = 5; // Excalidraw's BOUND_TEXT_PADDING
+
+/** Put a label where Excalidraw would: centred on its shape or arrow, or in a shape along the sides it is aligned to. */
+export function placeLabel(text: Raw, container: Raw) {
+  const linear = LINEAR.has(String(container.type));
+  const box = boxOf(container);
+  const c = linear ? midpoint(container) : centerOf(box);
+  const [width, height] = [text.width as number, text.height as number];
+  text.x = c.x - width / 2;
+  text.y = c.y - height / 2;
+  if (linear) return;
+  // The part of the shape text may fill: all of a box, the inscribed box of an ellipse or diamond.
+  const part = box.type === "ellipse" ? Math.SQRT1_2 : box.type === "diamond" ? 0.5 : 1;
+  const hw = (box.width / 2) * part - LABEL_PADDING;
+  const hh = (box.height / 2) * part - LABEL_PADDING;
+  if (text.textAlign === "left") text.x = c.x - hw;
+  else if (text.textAlign === "right") text.x = c.x + hw - width;
+  if (text.verticalAlign === "top") text.y = c.y - hh;
+  else if (text.verticalAlign === "bottom") text.y = c.y + hh - height;
 }
 
 function newLabel(container: Element, text: string, fontSize: number): Element {
@@ -363,7 +378,7 @@ export function updateElements(scene: Scene, updates: Raw[]): { scene: Scene; id
   const created: Element[] = [];
   const warnings: string[] = [];
   const moved = new Map<string, Point>();
-  const relabel = new Set<string>(); // containers whose label must be re-centred
+  const relabel = new Set<string>(); // containers whose label must be placed again
 
   const get = (id: string) => drafts.get(id) ?? byId.get(id);
   const draft = (id: string) => {
@@ -510,7 +525,7 @@ export function updateElements(scene: Scene, updates: Raw[]): { scene: Scene; id
   for (const id of relabel) {
     const container = get(id)!;
     const label = labelOf(container);
-    if (label) centerLabel(draft(label.id), container);
+    if (label) placeLabel(draft(label.id), container);
   }
 
   if (created.length) placeOnTop(scene.elements, created);

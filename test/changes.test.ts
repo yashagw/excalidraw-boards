@@ -4,7 +4,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { diffElements, revert, revertMessage, summarize } from "../server/changes.ts";
 import { createConverter } from "../server/convert.ts";
 import { addElements, deleteElements, updateElements } from "../server/edit.ts";
@@ -207,6 +207,118 @@ describe.skipIf(!built)("revert", () => {
     expect(diffElements(once.elements, twice.scene.elements)).toEqual([]);
   });
 
+  it("redoes a deletion only if the shape did not change after the undo", async () => {
+    const { scene: base } = await addElements(emptyScene("t"), diagram, convert);
+    const { scene: gone, changes } = await agentOn(base, (s) => deleteElements(s, ["api"]).scene);
+    const back = revert(gone, changes).scene;
+    const undo = diffElements(gone.elements, back.elements);
+
+    // Untouched: deleted again, label included, and the arrow comes loose.
+    const again = revert(back, undo);
+    expect(byId(again.scene).get("api")!.isDeleted).toBe(true);
+    expect(byId(again.scene).get(labelOf(base, "api").id)!.isDeleted).toBe(true);
+    expect(byId(again.scene).get("a1")!.endBinding).toBeNull();
+
+    // Recoloured by the user since: it stays, whole and still bound.
+    const scene = user(back, "api", { backgroundColor: "#b2f2bb" });
+    const r = revert(scene, undo);
+    expect(byId(r.scene).get("api")).toMatchObject({ isDeleted: false, backgroundColor: "#b2f2bb" });
+    expect(byId(r.scene).get("a1")!.endBinding).toMatchObject({ elementId: "api" });
+    expect(r.kept).toEqual(["api"]);
+    expect(diffElements(scene.elements, r.scene.elements)).toEqual([]);
+    expect(revertMessage(r, scene, "redo")).toBe("Nothing to redo: kept “API” as it is: it changed since.");
+  });
+
+  it("does not count the editor re-measuring a label as a user change", async () => {
+    const { scene: base } = await addElements(emptyScene("t"), diagram.slice(0, 2), convert);
+    const added = await agentOn(base, async (s) => (await addElements(s, [diagram[2]], convert)).scene);
+    const rest = labelOf(added.scene, "a1");
+    const measured = user(added.scene, rest.id, { width: (rest.width as number) - 5.7, height: 24, text: "RE\nST" });
+    expect(byId(revert(measured, added.changes).scene).get("a1")!.isDeleted).toBe(true);
+    // What the user types is one.
+    const typed = user(added.scene, rest.id, { text: "gRPC", originalText: "gRPC" });
+    expect(byId(revert(typed, added.changes).scene).get("a1")!.isDeleted).toBe(false);
+
+    const relabelled = await agentOn(base, (s) => updateElements(s, [{ id: "api", label: "Orders API" }]).scene);
+    const label = labelOf(base, "api");
+    const wrapped = user(relabelled.scene, label.id, { text: "Orders\nAPI", width: 60, height: 50 });
+    expect(byId(revert(wrapped, relabelled.changes).scene).get(label.id)).toMatchObject({ text: "API", originalText: "API" });
+  });
+
+  it("does not bring back a label when the user has written a new one", async () => {
+    const { scene: base } = await addElements(emptyScene("t"), diagram, convert);
+    const { scene: agent, changes } = await agentOn(base, (s) => updateElements(s, [{ id: "api", label: "" }]).scene);
+    const scene = updateElements(agent, [{ id: "api", label: "Mine" }]).scene;
+    const r = revert(scene, changes);
+    const labels = r.scene.elements.filter((e) => e.containerId === "api" && !e.isDeleted);
+    expect(labels.map((l) => l.text)).toEqual(["Mine"]);
+    expect(boundIds(byId(r.scene).get("api")).filter((id) => id !== "a1")).toEqual([labels[0].id]);
+    expect(r.kept).toEqual(["api"]);
+  });
+
+  it("puts a label back along the side it is aligned to", async () => {
+    const { scene: drawn } = await addElements(emptyScene("t"), diagram, convert);
+    const label = labelOf(drawn, "api");
+    const base = user(drawn, label.id, { textAlign: "left", verticalAlign: "top", x: 405, y: 5 });
+    const deleted = await agentOn(base, (s) => deleteElements(s, ["api"]).scene);
+    expect(byId(revert(deleted.scene, deleted.changes).scene).get(label.id)).toMatchObject({ isDeleted: false, x: 405, y: 5 });
+    const moved = await agentOn(base, (s) => updateElements(s, [{ id: "api", dx: 100 }]).scene);
+    expect(byId(moved.scene).get(label.id)).toMatchObject({ x: 505, y: 5 });
+    expect(byId(revert(moved.scene, moved.changes).scene).get(label.id)).toMatchObject({ x: 405, y: 5 });
+  });
+
+  it("leaves arrows alone when undoing a resize they still fit, and moves only an end that does not", async () => {
+    const { scene: drawn } = await addElements(emptyScene("t"), diagram.map((e) => ({ ...e, label: undefined })), convert);
+    // The user's own arrow, near the top edges.
+    const base = user(drawn, "a1", { x: 200, y: 10, points: [[0, 0], [200, 0]], width: 200, height: 0 });
+    const { scene, changes } = await agentOn(base, (s) => updateElements(s, [{ id: "api", height: 400 }]).scene);
+    expect(byId(revert(scene, changes).scene).get("a1")).toMatchObject({ x: 200, y: 10, points: [[0, 0], [200, 0]] });
+
+    // Since then the user attached it low on the taller box.
+    const low = user(scene, "a1", { points: [[0, 0], [200, 340]], height: 340 });
+    const arrow = byId(revert(low, changes).scene).get("a1")!;
+    const tip = (arrow.points as number[][]).at(-1)!;
+    expect(arrow).toMatchObject({ x: 200, y: 10 });
+    expect(10 + tip[1]).toBeLessThan(110);
+  });
+
+  it("keeps an elbow arrow square, at the spot it is pinned to", async () => {
+    const { scene: drawn } = await addElements(emptyScene("t"), diagram.map((e) => ({ ...e, label: undefined })), convert);
+    const base = user(drawn, "a1", {
+      elbowed: true, x: 200, y: 50, points: [[0, 0], [100, 0], [100, 30], [200, 30]], width: 200, height: 30,
+      startBinding: { elementId: "web", focus: 0, gap: 0, fixedPoint: [1, 0.5] },
+      endBinding: { elementId: "api", focus: 0, gap: 0, fixedPoint: [0, 0.8] },
+    });
+    const { scene: agent, changes } = await agentOn(base, (s) => updateElements(s, [{ id: "api", height: 400 }]).scene);
+    expect(byId(revert(agent, changes).scene).get("a1")!.points).toEqual([[0, 0], [100, 0], [100, 30], [200, 30]]);
+    // The editor followed the taller box; undo brings the end back to 80% of the old height.
+    const scene = user(agent, "a1", { points: [[0, 0], [100, 0], [100, 270], [200, 270]], height: 270 });
+    expect(byId(revert(scene, changes).scene).get("a1")!.points).toEqual([[0, 0], [100, 0], [100, 30], [200, 30]]);
+  });
+
+  it("brings back a deleted arrow attached to where its shapes are now", async () => {
+    const { scene: base } = await addElements(emptyScene("t"), diagram, convert);
+    const { scene: agent, changes } = await agentOn(base, (s) => deleteElements(s, ["a1"]).scene);
+    const arrow = byId(revert(user(agent, "web", { y: 500 }), changes).scene).get("a1")!;
+    expect(arrow.isDeleted).toBe(false);
+    expect(arrow.y as number).toBeGreaterThan(480); // starts at web again
+    const tip = (arrow.points as number[][]).at(-1)!;
+    expect((arrow.y as number) + tip[1]).toBeCloseTo(50, 0); // and still ends at api
+  });
+
+  it("leaves shapes in a frame it keeps", async () => {
+    const { scene: base } = await addElements(emptyScene("t"), diagram, convert);
+    const { scene: agent, changes } = await agentOn(base, async (s) => {
+      const frame: Element = { ...byId(s).get("web")!, id: "f", type: "frame", name: "Backend", version: 1, boundElements: null, width: 700, height: 200, index: "b00" };
+      return { ...s, elements: [...s.elements.map((e) => (e.id === "web" || e.id === "api" ? bump(e, { frameId: "f" }) : e)), frame] };
+    });
+    const scene = user(agent, "f", { name: "My backend" });
+    const r = revert(scene, changes);
+    expect(byId(r.scene).get("web")!.frameId).toBe("f");
+    expect(diffElements(scene.elements, r.scene.elements)).toEqual([]);
+    expect(byId(revert(agent, changes).scene).get("web")!.frameId ?? null).toBeNull(); // an unchanged frame goes
+  });
+
   it("summarises a change by what people call things", async () => {
     const { scene: base } = await addElements(emptyScene("t"), diagram, convert);
     const { scene, changes } = await agentOn(base, async (s) => {
@@ -330,6 +442,117 @@ describe.skipIf(!built)("Store change log", () => {
     await store.create("B/A/y", "tab");
     expect(await store.changes("B/A/y")).toEqual([]); // a new board of the same name starts clean
     expect(await fsp.readdir(path.join(dir, "changes"))).toEqual([]);
+  });
+
+  const edit = (board: string, updates: Record<string, unknown>[], who = agent) =>
+    store.update(
+      board,
+      "mcp",
+      async (scene) => {
+        const r = updateElements(scene, updates);
+        return { scene: r.scene, result: null, change: { verb: "Changed" as const, ids: r.ids } };
+      },
+      who,
+    );
+  const userSets = async (board: string, id: string, changes: Partial<Element>) => {
+    const { scene } = await store.read(board);
+    await store.save(board, { elements: scene.elements.map((e) => (e.id === id ? bump(e, changes) : e)) }, "tab");
+  };
+  const box = (id: string) => ({ type: "rectangle", id, x: 0, y: 0, width: 100, height: 60 });
+
+  it("keeps a change undone when a redo changes nothing", async () => {
+    await store.create("b", "tab");
+    await draw("b", [box("r")]);
+    const { change } = await edit("b", [{ id: "r", strokeColor: "#e03131" }]);
+    await store.undo("b", change!.id, "tab");
+    await userSets("b", "r", { strokeColor: "#2f9e44" });
+    expect((await store.redo("b", change!.id, "tab")).message).toMatch(/^Nothing to redo: kept/);
+    expect((await store.changes("b"))[0].undone).toEqual(expect.any(Number));
+    await userSets("b", "r", { strokeColor: "#1e1e1e" });
+    await store.redo("b", change!.id, "tab"); // still possible
+    expect((await store.read("b")).scene.elements[0].strokeColor).toBe("#e03131");
+  });
+
+  it("undoes the latest change that did something, but never skips one the user changed", async () => {
+    await store.create("b", "tab");
+    await draw("b", [box("r1")]);
+    expect((await edit("b", [{ id: "r1", strokeColor: "#1e1e1e" }])).change).toBeNull(); // no change, not logged
+    await draw("b", [box("r2")]);
+    await userSets("b", "r2", { isDeleted: true });
+    expect((await store.undo("b", null, "tab")).change.ids).toEqual(["r1"]); // r2 is gone already
+    await draw("b", [box("r3")]);
+    await draw("b", [box("r4")]);
+    await userSets("b", "r4", { x: 50 });
+    expect(await store.undo("b", null, "tab")).toMatchObject({ kept: 1, change: { ids: ["r4"], undone: null } });
+    expect((await live("b")).sort()).toEqual(["r3", "r4"]);
+  });
+
+  it("undoes an agent's own latest change when no id is given", async () => {
+    await store.create("b", "tab");
+    await draw("b", [box("mine")]);
+    await edit("b", [{ id: "mine", strokeColor: "#e03131" }], { name: "Cursor", tool: "update_elements" });
+    await expect(store.undo("b", null, "mcp", "Codex")).rejects.toMatchObject({ status: 404 });
+    expect((await store.undo("b", null, "mcp", "Claude")).change.agent).toBe("Claude");
+  });
+
+  it("brings back a deleted image with its picture, and in its old place, after a week", async () => {
+    await store.create("b", "tab");
+    await draw("b", [box("r")]);
+    const shape = (await store.read("b")).scene.elements[0];
+    const image: Element = { ...shape, id: "img", type: "image", fileId: "f1", index: "Zz", version: 1 };
+    const file = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AAAA", created: 1 };
+    await store.save("b", { elements: [image, shape], files: { f1: file } }, "tab");
+    const { change } = await store.update(
+      "b",
+      "mcp",
+      async (scene) => {
+        const r = deleteElements(scene, ["img"]);
+        return { scene: r.scene, result: null, change: { verb: "Deleted" as const, ids: ["img"] } };
+      },
+      agent,
+    );
+    expect(change).not.toHaveProperty("files");
+    // A week on, the tombstone and the picture are pruned.
+    const boardFile = path.join(dir, "boards", "b.excalidraw");
+    const scene = JSON.parse(await fsp.readFile(boardFile, "utf8"));
+    await fsp.writeFile(boardFile, JSON.stringify({ ...scene, elements: scene.elements.filter((e: Element) => !e.isDeleted), files: {} }));
+    await store.undo("b", change!.id, "tab");
+    const after = (await store.read("b")).scene;
+    expect(after.files.f1).toEqual(file);
+    expect(after.elements.map((e) => e.id)).toEqual(["img", "r"]); // still behind the box
+  });
+
+  it("does not give a moved board the changes of an earlier one with that name", async () => {
+    await store.create("a", "tab");
+    await draw("a", [box("r")]);
+    await store.create("F/x", "tab");
+    await draw("F/x", [box("r")]);
+    await fsp.rm(path.join(dir, "boards", "a.excalidraw")); // removed outside the app
+    await fsp.rm(path.join(dir, "boards", "F"), { recursive: true });
+    await store.create("new", "tab");
+    await store.move("board", "new", "a");
+    expect(await store.changes("a")).toEqual([]);
+    await store.create("G/x", "tab");
+    await store.move("folder", "G", "F");
+    expect(await store.changes("F/x")).toEqual([]);
+  });
+
+  it("finishes a move, an undo and a delete when the change log cannot be written", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await store.create("a", "tab");
+      await draw("a", [box("r")]);
+      const failing = vi.spyOn(store as unknown as { writeChanges(): Promise<void> }, "writeChanges").mockRejectedValue(new Error("disk full"));
+      events.length = 0;
+      expect(await store.undo("a", null, "tab")).toMatchObject({ removed: 1 });
+      await store.move("board", "a", "b");
+      await store.remove("board", "b");
+      expect(events.map((e) => e.type)).toEqual(["board", "changes", "moved", "tree", "deleted", "tree"]);
+      expect(failing).toHaveBeenCalled();
+      expect(quiet).toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("keeps the board file plain: no change data in it", async () => {
