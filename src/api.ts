@@ -20,7 +20,29 @@ export type ServerEvent =
   | { type: "board"; id: string; etag: string; by: string; focus?: string[] }
   | { type: "tree" }
   | { type: "moved"; kind: Kind; from: string; to: string }
-  | { type: "deleted"; kind: Kind; id: string };
+  | { type: "deleted"; kind: Kind; id: string }
+  | { type: "changes"; id: string };
+
+/** One change an agent made to a board (server/changes.ts ChangeInfo). */
+export type Change = {
+  id: string;
+  agent: string;
+  tool: string;
+  summary: string;
+  at: number;
+  ids: string[];
+  undone: number | null;
+};
+
+/** What an undo or redo did (server/store.ts RevertOutcome). */
+export type RevertOutcome = {
+  change: Change;
+  removed: number;
+  restored: number;
+  reverted: number;
+  kept: number;
+  message: string;
+};
 
 /** Identifies this tab, so it can ignore the change events its own saves cause. */
 export const CLIENT_ID = Math.random().toString(36).slice(2, 12);
@@ -58,6 +80,9 @@ export const api = {
   createFolder: (folder: string, name: string) => call<{ id: string }>("POST", "/api/folders", { folder, name }),
   move: (kind: Kind, from: string, to: string) => call<{ id: string }>("POST", "/api/move", { kind, from, to }),
   remove: (kind: Kind, id: string) => call<void>("DELETE", `/api/entry?kind=${kind}&id=${q(id)}`),
+  changes: (id: string) => call<{ changes: Change[] }>("GET", `/api/changes?id=${q(id)}`),
+  undo: (board: string, change: string) => call<RevertOutcome>("POST", "/api/undo", { board, change }),
+  redo: (board: string, change: string) => call<RevertOutcome>("POST", "/api/redo", { board, change }),
   library: () => call<{ libraryItems: unknown[] }>("GET", "/api/library"),
   saveLibrary: (libraryItems: unknown) => call<void>("PUT", "/api/library", { libraryItems }),
 };

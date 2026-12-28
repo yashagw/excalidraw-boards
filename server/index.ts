@@ -41,6 +41,24 @@ app.use(compression({ filter: (req, res) => req.path !== "/api/events" && compre
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 const route = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
 const clientId = (req: Request) => String(req.get("x-client-id") ?? "unknown").slice(0, 64);
+// Who an MCP request comes from, for the board's change log. Clients name
+// themselves in User-Agent; anything unknown is just "Agent".
+const AGENTS: [RegExp, string][] = [
+  [/claude/i, "Claude"],
+  [/cursor/i, "Cursor"],
+  [/codex/i, "Codex"],
+  [/windsurf|codeium/i, "Windsurf"],
+  [/vscode|visual studio code/i, "VS Code"],
+  [/gemini/i, "Gemini"],
+];
+const agentOf = (req: Request) => {
+  const ua = String(req.get("user-agent") ?? "");
+  return AGENTS.find(([re]) => re.test(ua))?.[1] ?? "Agent";
+};
+const changeIdOf = (value: unknown) => {
+  if (typeof value !== "string" || !/^[\w-]{1,64}$/.test(value)) throw new HttpError(400, "change must be a change id");
+  return value;
+};
 const kindOf = (value: unknown): Kind => {
   if (value !== "board" && value !== "folder") throw new HttpError(400, 'kind must be "board" or "folder"');
   return value;
@@ -107,6 +125,31 @@ api.delete(
   }),
 );
 
+// Agent changes on a board, newest first, and undoing or redoing one. The board
+// event an undo causes is "by" undo, so the tab that asked applies it too.
+api.get(
+  "/changes",
+  route(async (req, res) => {
+    res.set("Cache-Control", "no-store").json({ changes: await store.changes(cleanId(req.query.id, "board")) });
+  }),
+);
+
+api.post(
+  "/undo",
+  route(async (req, res) => {
+    const board = cleanId(req.body?.board, "board");
+    const change = req.body?.change === undefined ? null : changeIdOf(req.body.change);
+    res.json(await store.undo(board, change, `undo:${clientId(req)}`));
+  }),
+);
+
+api.post(
+  "/redo",
+  route(async (req, res) => {
+    res.json(await store.redo(cleanId(req.body?.board, "board"), changeIdOf(req.body?.change), `redo:${clientId(req)}`));
+  }),
+);
+
 api.get("/library", route(async (_req, res) => res.json({ libraryItems: await store.readLibrary() })));
 
 api.put(
@@ -145,7 +188,7 @@ app.post(
   "/mcp",
   express.json({ limit: "16mb" }),
   route(async (req, res) => {
-    const server = createMcpServer(store, convert, boardUrl);
+    const server = createMcpServer(store, convert, boardUrl, agentOf(req));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

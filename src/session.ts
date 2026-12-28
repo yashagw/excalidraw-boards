@@ -298,6 +298,17 @@ export class BoardSession {
     return this.queue;
   }
 
+  /** Save everything pending. False if the server still does not have it all (offline, refused, board gone). */
+  async settle(): Promise<boolean> {
+    // More than once: a save can bring back a merge that needs saving itself.
+    for (let i = 0; i < 3; i++) {
+      await this.flush();
+      if (this.closed || this.status !== "saved") return false;
+      if (!this.isDirty()) return true;
+    }
+    return false;
+  }
+
   /**
    * Leave this board. Call while its editor is still mounted: the last changes
    * are read now and saved in the background, and the editor is never read again.

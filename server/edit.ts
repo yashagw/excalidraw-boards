@@ -25,7 +25,7 @@ const isLive = (e: Element) => !e.isDeleted;
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const round = (n: unknown) => (num(n) ? Math.round(n * 10) / 10 : n);
 
-function boxOf(el: Raw): Box {
+export function boxOf(el: Raw): Box {
   if (el.type === "text" && (!num(el.width) || !num(el.height))) {
     const size = textSize(String(el.text ?? ""), num(el.fontSize) ? el.fontSize : 20);
     return { x: num(el.x) ? el.x : 0, y: num(el.y) ? el.y : 0, ...size, type: "text" };
@@ -39,7 +39,7 @@ function boxOf(el: Raw): Box {
   };
 }
 
-const boundRefs = (el: Element) => (el.boundElements as BoundRef[] | null | undefined) ?? [];
+export const boundRefs = (el: Element) => (el.boundElements as BoundRef[] | null | undefined) ?? [];
 const points = (el: Raw) => (el.points as [number, number][] | undefined) ?? [];
 
 // ------------------------------------------------------------------ add
@@ -279,11 +279,11 @@ export const UPDATE_KEYS = [
   ...LINEAR_KEYS,
 ];
 
-function linearAbs(el: Raw): Point[] {
+export function linearAbs(el: Raw): Point[] {
   return points(el).map(([px, py]) => ({ x: (el.x as number) + px, y: (el.y as number) + py }));
 }
 
-function setLinearAbs(el: Raw, abs: Point[]) {
+export function setLinearAbs(el: Raw, abs: Point[]) {
   const [first] = abs;
   el.x = first.x;
   el.y = first.y;
@@ -308,10 +308,25 @@ function sizeText(text: Raw) {
   text.height = height;
 }
 
-function centerLabel(text: Raw, container: Raw) {
-  const c = LINEAR.has(String(container.type)) ? midpoint(container) : centerOf(boxOf(container));
-  text.x = c.x - (text.width as number) / 2;
-  text.y = c.y - (text.height as number) / 2;
+const LABEL_PADDING = 5; // Excalidraw's BOUND_TEXT_PADDING
+
+/** Put a label where Excalidraw would: centred on its shape or arrow, or in a shape along the sides it is aligned to. */
+export function placeLabel(text: Raw, container: Raw) {
+  const linear = LINEAR.has(String(container.type));
+  const box = boxOf(container);
+  const c = linear ? midpoint(container) : centerOf(box);
+  const [width, height] = [text.width as number, text.height as number];
+  text.x = c.x - width / 2;
+  text.y = c.y - height / 2;
+  if (linear) return;
+  // The part of the shape text may fill: all of a box, the inscribed box of an ellipse or diamond.
+  const part = box.type === "ellipse" ? Math.SQRT1_2 : box.type === "diamond" ? 0.5 : 1;
+  const hw = (box.width / 2) * part - LABEL_PADDING;
+  const hh = (box.height / 2) * part - LABEL_PADDING;
+  if (text.textAlign === "left") text.x = c.x - hw;
+  else if (text.textAlign === "right") text.x = c.x + hw - width;
+  if (text.verticalAlign === "top") text.y = c.y - hh;
+  else if (text.verticalAlign === "bottom") text.y = c.y + hh - height;
 }
 
 function newLabel(container: Element, text: string, fontSize: number): Element {
@@ -363,7 +378,7 @@ export function updateElements(scene: Scene, updates: Raw[]): { scene: Scene; id
   const created: Element[] = [];
   const warnings: string[] = [];
   const moved = new Map<string, Point>();
-  const relabel = new Set<string>(); // containers whose label must be re-centred
+  const relabel = new Set<string>(); // containers whose label must be placed again
 
   const get = (id: string) => drafts.get(id) ?? byId.get(id);
   const draft = (id: string) => {
@@ -510,7 +525,7 @@ export function updateElements(scene: Scene, updates: Raw[]): { scene: Scene; id
   for (const id of relabel) {
     const container = get(id)!;
     const label = labelOf(container);
-    if (label) centerLabel(draft(label.id), container);
+    if (label) placeLabel(draft(label.id), container);
   }
 
   if (created.length) placeOnTop(scene.elements, created);

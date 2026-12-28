@@ -35,6 +35,7 @@ data/
 │       └── Architecture.excalidraw
 ├── trash/                        deleted boards and folders, named by when
 ├── history/                      earlier versions of each board
+├── changes/                      what agents changed on each board, for undo
 └── library.excalidrawlib         your shape library
 ```
 
@@ -61,6 +62,31 @@ changes are lost.
 A save never removes an element just because it is missing. Elements are removed
 only by Excalidraw's own deletion (a "tombstone"), so a broken or out-of-date
 client cannot wipe a board.
+
+### Undoing an agent's change
+
+Every change an agent makes through [MCP](mcp.md) is listed in the **Activity**
+tab of the sidebar, newest first: who made it, when, and what it did ("Added
+“Redis” and arrow “cache”"). Hovering one outlines its elements on the canvas.
+Right after a change, an Undo button also appears below the top-right controls
+for half a minute.
+
+**Undo** takes back only that change, not the board as a whole:
+
+- What the agent added is removed, unless you have changed it since: a shape you
+  moved, restyled or relabelled stays, with its label.
+- What it changed goes back field by field. If it recoloured a box and you then
+  moved the box, the colour goes back and the box stays where you put it.
+- What it deleted comes back.
+
+Anything that changed after the agent (your edits, or a later change) is kept,
+and the message says so. **Redo** puts an undone change back, by the same rules.
+Your own Ctrl+Z still undoes your own edits; agent changes have their own undo.
+
+Undo works on any change in the list, not only the last one. Each board keeps its
+newest 50 agent changes in `data/changes/`, outside the board file, so the board
+stays a plain `.excalidraw` file. The list moves with the board and is dropped
+when the board is deleted.
 
 ### History
 

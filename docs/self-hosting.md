@@ -83,7 +83,7 @@ Caddy passes the original `Host` header, so that name must be the host of
 | Variable | Default | |
 |---|---|---|
 | `PORT` | `3779` | Port the server listens on |
-| `DATA_DIR` | `./data` (`/data` in the image) | Boards, trash, history and the library |
+| `DATA_DIR` | `./data` (`/data` in the image) | Boards, trash, history, agent changes and the library |
 | `PUBLIC_URL` | `http://localhost:$PORT` | The URL you open the app at. Used for board links in MCP results, and its host name is allowed (below) |
 | `ALLOWED_HOSTS` | none | More host names the server answers to, comma-separated (`board.lan,192.168.1.5`); `*` turns the check off |
 
@@ -95,8 +95,9 @@ the server runs is safe, because boards are written to a temporary file and then
 renamed into place.
 
 For mistakes rather than disasters, the server keeps its own safety nets:
-deleted boards go to `trash/`, and earlier versions to `history/`
-([details](boards.md#history)).
+deleted boards go to `trash/`, earlier versions to `history/`
+([details](boards.md#history)), and what agents changed to `changes/`, so a
+change can be undone ([details](boards.md#undoing-an-agents-change)).
 
 ## Upgrading
 

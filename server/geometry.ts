@@ -29,6 +29,37 @@ export function boundaryPoint(b: Box, toward: Point, gap = ARROW_GAP): Point {
 /** The official Excalidraw MCP's `fixedPoint`: [0..1, 0..1] across the shape, e.g. [1, 0.5] = middle of the right side. */
 export const anchorPoint = (b: Box, [fx, fy]: [number, number]): Point => ({ x: b.x + fx * b.width, y: b.y + fy * b.height });
 
+/** `p` turned by `angle` radians around `c`. */
+export function rotate(p: Point, c: Point, angle: number): Point {
+  if (!angle) return p;
+  const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+  const [dx, dy] = [p.x - c.x, p.y - c.y];
+  return { x: c.x + dx * cos - dy * sin, y: c.y + dx * sin + dy * cos };
+}
+
+/** How far `p` is from the outline of `b`, whether inside or outside it. */
+export function distanceToOutline(b: Box, p: Point): number {
+  const c = centerOf(b);
+  const [hw, hh] = [b.width / 2, b.height / 2];
+  let corners: Point[];
+  if (b.type === "ellipse") {
+    corners = Array.from({ length: 64 }, (_, i) => ({ x: c.x + hw * Math.cos((i * Math.PI) / 32), y: c.y + hh * Math.sin((i * Math.PI) / 32) }));
+  } else if (b.type === "diamond") {
+    corners = [{ x: c.x, y: c.y - hh }, { x: c.x + hw, y: c.y }, { x: c.x, y: c.y + hh }, { x: c.x - hw, y: c.y }];
+  } else {
+    corners = [{ x: c.x - hw, y: c.y - hh }, { x: c.x + hw, y: c.y - hh }, { x: c.x + hw, y: c.y + hh }, { x: c.x - hw, y: c.y + hh }];
+  }
+  let nearest = Infinity;
+  corners.forEach((from, i) => {
+    const to = corners[(i + 1) % corners.length];
+    const [dx, dy] = [to.x - from.x, to.y - from.y];
+    const len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.min(1, Math.max(0, ((p.x - from.x) * dx + (p.y - from.y) * dy) / len2)) : 0;
+    nearest = Math.min(nearest, Math.hypot(p.x - from.x - t * dx, p.y - from.y - t * dy));
+  });
+  return nearest;
+}
+
 // Width of one character as a fraction of the font size, tuned a little wide for Excalifont.
 function charWidth(ch: string): number {
   if (ch === " ") return 0.32;

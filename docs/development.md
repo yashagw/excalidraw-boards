@@ -25,6 +25,7 @@ Node server (server/)
    store.ts      files on disk, one write queue, history, events
    scene.ts      the .excalidraw format and the per-element merge
    edit.ts       what the MCP tools do to a board
+   changes.ts    agent changes: what each one did, undoing one field by field
    library.ts    placing library items for agents
    convert-*.ts  Excalidraw's convertToExcalidrawElements, run in a worker thread
 ```
